@@ -21,7 +21,6 @@ class NotificationService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "NotificationService"
-        private const val MAX_LEN = 1000
     }
 
     override fun onDestroy() {
@@ -59,9 +58,10 @@ class NotificationService : NotificationListenerService() {
     private fun processNotification(sbn: StatusBarNotification, notification: Notification, postTime: Long) {
         val extras = notification.extras ?: return
 
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val bodyLines = extractMessageLines(extras)
-        if (title.isBlank() && bodyLines.isEmpty()) return
+        val fields = readFields(extras)
+        val title = fields.title
+        val body = PushText.body(fields)
+        if (title.isBlank() && body.isEmpty()) return
 
         val appLabel = getAppLabel(sbn.packageName)
         val sender = when {
@@ -70,15 +70,15 @@ class NotificationService : NotificationListenerService() {
             else -> "$appLabel: $title"
         }
 
-        val bodyFull = if (bodyLines.isNotEmpty()) bodyLines.joinToString("\n") else ""
-        val body = if (bodyFull.length > MAX_LEN) bodyFull.take(MAX_LEN).trimEnd() + "..." else bodyFull
-        val rawId = if (notification.category == Notification.CATEGORY_CALL) {
-            // Avoid repeating pushes for the same call in short interval
-            val timeBucket = sbn.postTime / 40_000L
-            "${normalizeForDedup(sender)}|$body|${sbn.id}|${sbn.tag}|$timeBucket"
-        } else {
-            "${normalizeForDedup(sender)}|$body|${sbn.id}|${sbn.tag}"
-        }
+        val rawId = PushText.dedupKey(
+            sender = sender,
+            body = body,
+            id = sbn.id,
+            tag = sbn.tag,
+            isCall = notification.category == Notification.CATEGORY_CALL,
+            postTime = postTime,
+            whenMs = notification.`when`,
+        )
         val pushId = MessageHelpers.generateId(rawId)
         AppLog.d(TAG) {
             "Processing push (key=${sbn.key}, cat=${notification.category}, on=${sbn.isOngoing})"
@@ -96,37 +96,30 @@ class NotificationService : NotificationListenerService() {
         )
     }
 
-    private fun extractMessageLines(extras: Bundle): List<String> {
-        val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+    private fun readFields(extras: Bundle): PushFields {
+        fun text(key: String) = extras.getCharSequence(key)?.toString()?.trim().orEmpty()
 
-        // Expanded lines; take the newest (last) one
-        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-            ?.map { it.toString().trim() }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() }
-        if (textLines != null) return listOf(textLines.last())
-
-        // Structured per-message array (Android 7.0+); take the last entry
+        // Structured per-message array (Android 7.0+)
+        var messages: List<String> = emptyList()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             @Suppress("DEPRECATION")
-            val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-                ?.mapNotNull { (it as? Bundle)?.getCharSequence("text")?.toString()?.trim()
-                ?.takeIf { text -> text.isNotEmpty() } }
-            val lastMsg = messages?.lastOrNull()
-            if (lastMsg != null && !lastMsg.equals(shortText, ignoreCase = true)) return listOf(lastMsg)
+            val parcels = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            messages = parcels?.mapNotNull { (it as? Bundle)?.getCharSequence("text")?.toString() }.orEmpty()
         }
 
-        // Expanded text (message body/preview)
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
-        if (bigText.isNotEmpty() && !bigText.equals(shortText, ignoreCase = true)) {
-            val t = shortText.takeIf { it.isNotEmpty() && bigText.endsWith(it, ignoreCase = true) } ?: bigText
-            return splitBodyLines(t)
-        }
-
-        if (shortText.isNotEmpty()) return splitBodyLines(shortText)
-        return emptyList()
+        return PushFields(
+            title = text(Notification.EXTRA_TITLE),
+            bigTitle = text(Notification.EXTRA_TITLE_BIG),
+            text = text(Notification.EXTRA_TEXT),
+            bigText = text(Notification.EXTRA_BIG_TEXT),
+            subText = text(Notification.EXTRA_SUB_TEXT),
+            summaryText = text(Notification.EXTRA_SUMMARY_TEXT),
+            infoText = text(Notification.EXTRA_INFO_TEXT),
+            textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.mapNotNull { it?.toString() }.orEmpty(),
+            messages = messages,
+        )
     }
-
-    private fun splitBodyLines(raw: String) = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    private fun normalizeForDedup(text: String) = text.filterNot { it in " +-()" }
 
     private fun getAppLabel(packageName: String): String {
         return try {
