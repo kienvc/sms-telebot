@@ -4,6 +4,7 @@
 package com.teslor.sms_telebot
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -11,6 +12,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
 
 object MessageProcessor {
 
@@ -90,6 +92,8 @@ object MessageProcessor {
             .setInputData(inputData)
             .setConstraints(constraints)
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            // Retry a failed send after 10 s, then 20 s, 40 s... (WorkManager's default starts at 30 s)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
             .addTag(ForwardWorker.TAG)
             .build()
 

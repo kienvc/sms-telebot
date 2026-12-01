@@ -34,6 +34,7 @@ import java.util.Properties
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.ConnectionPool
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -44,11 +45,15 @@ import org.json.JSONObject
 private const val TAG = "SendProvider"
 
 internal object HttpUtils {
+    // Every send opens a new connection. Between alerts the phone sleeps and the network
+    // can drop an idle connection without notice; reusing it left the first alert after a
+    // pause waiting for the read timeout and a retry.
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .build()
     }
 
