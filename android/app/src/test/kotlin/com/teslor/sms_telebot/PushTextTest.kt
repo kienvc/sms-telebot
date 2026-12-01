@@ -3,6 +3,7 @@
 package com.teslor.sms_telebot
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,5 +131,70 @@ class PushTextTest {
     @Test
     fun notificationWithOnlyATitleHasEmptyBody() {
         assertEquals("", PushText.body(PushFields(title = "Bank")))
+    }
+
+    // --- same content posted twice ---
+
+    private val alert = PushText.contentKey("Bank: Balance change", "TK 0123 -4,000 VND at 14:17:15. Balance 1,000 VND")
+
+    @Test
+    fun sameContentWithinWindowIsForwardedOnce() {
+        val recent = RecentContent(windowMs = 120_000L)
+        assertFalse(recent.checkAndRecord(alert, now = 1_000L))
+        assertTrue(recent.checkAndRecord(alert, now = 1_500L))
+        assertTrue(recent.checkAndRecord(alert, now = 120_999L))
+    }
+
+    @Test
+    fun sameContentAfterWindowIsForwardedAgain() {
+        val recent = RecentContent(windowMs = 120_000L)
+        assertFalse(recent.checkAndRecord(alert, now = 0L))
+        assertFalse(recent.checkAndRecord(alert, now = 120_000L))
+    }
+
+    @Test
+    fun differentContentIsForwarded() {
+        val recent = RecentContent(windowMs = 120_000L)
+        val other = PushText.contentKey("Bank: Balance change", "TK 0123 -4,000 VND at 14:17:16. Balance 996 VND")
+        assertFalse(recent.checkAndRecord(alert, now = 0L))
+        assertFalse(recent.checkAndRecord(other, now = 10L))
+    }
+
+    @Test
+    fun clockMovingBackwardsDoesNotSuppressForever() {
+        val recent = RecentContent(windowMs = 120_000L)
+        assertFalse(recent.checkAndRecord(alert, now = 10_000_000L))
+        assertFalse(recent.checkAndRecord(alert, now = 1_000L))
+    }
+
+    @Test
+    fun simultaneousPostsOfTheSameAlertForwardExactlyOne() {
+        // Several threads report the same 20,000 alerts in lockstep; each alert must pass once.
+        val recent = RecentContent(windowMs = 120_000L, maxEntries = 100_000)
+        val threads = 8
+        val alerts = 20_000
+        val start = java.util.concurrent.CountDownLatch(1)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        val perThread = (1..threads).map {
+            pool.submit<BooleanArray> {
+                start.await()
+                BooleanArray(alerts) { i -> !recent.checkAndRecord("$alert#$i", now = 5_000L) }
+            }
+        }
+        start.countDown()
+        val forwarded = perThread.map { it.get() }
+        pool.shutdown()
+        for (i in 0 until alerts) assertEquals("alert $i", 1, forwarded.count { it[i] })
+    }
+
+    @Test
+    fun memoryStaysBounded() {
+        val recent = RecentContent(windowMs = 120_000L, maxEntries = 50)
+        for (i in 1..1_000) recent.checkAndRecord("k$i", now = 1_000L + i)
+        assertTrue(recent.size() <= 50)
+        val expiring = RecentContent(windowMs = 100L)
+        for (i in 1..10) expiring.checkAndRecord("k$i", now = 0L)
+        expiring.checkAndRecord("fresh", now = 1_000L)
+        assertEquals(1, expiring.size())
     }
 }

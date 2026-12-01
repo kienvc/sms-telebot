@@ -21,6 +21,11 @@ class NotificationService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "NotificationService"
+
+        // Bank alerts carry the time and new balance, so two real transactions never share
+        // text; identical text within this window is the same alert posted twice.
+        private const val SAME_CONTENT_WINDOW_MS = 2 * 60_000L
+        private val recentPushes = RecentContent(SAME_CONTENT_WINDOW_MS)
     }
 
     override fun onDestroy() {
@@ -70,18 +75,24 @@ class NotificationService : NotificationListenerService() {
             else -> "$appLabel: $title"
         }
 
+        val isCall = notification.category == Notification.CATEGORY_CALL
         val rawId = PushText.dedupKey(
             sender = sender,
             body = body,
             id = sbn.id,
             tag = sbn.tag,
-            isCall = notification.category == Notification.CATEGORY_CALL,
+            isCall = isCall,
             postTime = postTime,
             whenMs = notification.`when`,
         )
         val pushId = MessageHelpers.generateId(rawId)
         AppLog.d(TAG) {
-            "Processing push (key=${sbn.key}, cat=${notification.category}, on=${sbn.isOngoing})"
+            "Processing push (key=${sbn.key}, when=${notification.`when`}, cat=${notification.category}, on=${sbn.isOngoing})"
+        }
+
+        if (!isCall && recentPushes.checkAndRecord(PushText.contentKey(sender, body), System.currentTimeMillis())) {
+            AppLog.d(TAG) { "Same content posted again within the window, skipped (key=${sbn.key})" }
+            return
         }
 
         MessageProcessor.processAndForward(

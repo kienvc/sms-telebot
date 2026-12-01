@@ -85,7 +85,39 @@ object PushText {
         return "$base|$instant"
     }
 
+    /** Identifies a push by what it says, regardless of notification id, tag or timestamp. */
+    fun contentKey(sender: String, body: String) = "${normalizeForDedup(sender)}|$body"
+
     fun splitBodyLines(raw: String) = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
     private fun normalizeForDedup(text: String) = text.filterNot { it in " +-()" }
+}
+
+/**
+ * Remembers recently forwarded content so that an app posting the same alert twice
+ * (re-posted with a new timestamp, posted under a different id or tag, or two posts
+ * processed at the same moment) is forwarded once. Thread-safe: of several concurrent
+ * calls with the same key, exactly one returns false.
+ */
+class RecentContent(private val windowMs: Long, private val maxEntries: Int = 500) {
+    private val seenAt = LinkedHashMap<String, Long>()
+
+    /** True if [key] was recorded within the window before [now]; otherwise records it and returns false. */
+    @Synchronized
+    fun checkAndRecord(key: String, now: Long): Boolean {
+        val age = seenAt[key]?.let { now - it }
+        if (age != null && age in 0 until windowMs) return true
+
+        seenAt.remove(key)
+        seenAt[key] = now
+        val iterator = seenAt.entries.iterator()
+        while (iterator.hasNext()) {
+            val (_, at) = iterator.next()
+            if (seenAt.size > maxEntries || now - at !in 0 until windowMs) iterator.remove() else break
+        }
+        return false
+    }
+
+    @Synchronized
+    internal fun size() = seenAt.size
 }
